@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"strings"
 	"testing"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -95,5 +98,51 @@ func TestBackfillListsEachTypeOnceAcrossNamespaces(t *testing.T) {
 	}
 	if !e.backfilled["core/configmaps"] {
 		t.Error("configmaps not marked as backfilled")
+	}
+}
+
+func TestBackfillRetriesFailedLists(t *testing.T) {
+	defer func(d time.Duration) { backfillRetryDelay = d }(backfillRetryDelay)
+	backfillRetryDelay = time.Millisecond
+	for _, tc := range []struct {
+		name            string
+		failures, lists int
+		mirrored        bool
+	}{
+		{"transient", 2, 3, true},
+		{"permanent", 1000, 1 + backfillRetries, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+				{Version: "v1", Resource: "configmaps"}: "ConfigMapList",
+			}, obj(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: cm, namespace: team}}`))
+			lists := 0
+			dyn.PrependReactor("list", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+				if lists++; lists <= tc.failures {
+					return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+				}
+				return false, nil, nil
+			})
+			e, err := newEngine(&config{Cluster: "stg", RepoDir: t.TempDir(), PageSize: 50}, dyn, claimDisco, nil, newMetrics("stg"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.order = []*resource{{gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true, token: "configmap"}}
+			if err := e.runBackfill(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if lists != tc.lists {
+				t.Errorf("listed %d times, want %d", lists, tc.lists)
+			}
+			if got := len(e.entries) == 1; got != tc.mirrored {
+				t.Errorf("%d objects mirrored", len(e.entries))
+			}
+			if e.backfilled["core/configmaps"] != tc.mirrored {
+				t.Errorf("backfilled: %v", e.backfilled)
+			}
+			if got := e.m.backfillTypesDone.Load() == 1; got != tc.mirrored {
+				t.Errorf("types done: %d", e.m.backfillTypesDone.Load())
+			}
+		})
 	}
 }

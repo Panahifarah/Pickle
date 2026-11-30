@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Fixed
+
+- A list that fails during the backfill is retried, up to 5 times over about five minutes, before the backfill is complete. One failed request left all existing objects of a type out of the repo until the next restart. A type that still fails is logged as `backfill incomplete` and doesn't count in `pickle_backfill_types_done`.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed

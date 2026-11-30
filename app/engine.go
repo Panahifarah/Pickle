@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1069,50 +1070,79 @@ func (e *engine) runBackfill(ctx context.Context) error {
 	types := append(clusterScoped, namespaced...)
 	e.m.backfillTypesTotal.Store(int64(len(types)))
 	slog.Info("backfill", "clusterScoped", len(clusterScoped), "namespaced", len(namespaced))
-	failed := map[string]bool{}
 	var namespaces []string
+	var failed []*resource
 	for i, r := range types {
-		_, _, err := e.listAll(ctx, r, "", false)
-		if err != nil && r.namespaced && apierrors.IsResourceExpired(err) {
-			// The list outlived etcd's compaction window; namespace by
-			// namespace, each list is short enough not to.
-			slog.Info("backfill: list too long for one pass; listing namespace by namespace", "resource", r.id())
-			if namespaces == nil && nsRes != nil {
-				if namespaces, err = e.namespaceNames(ctx, nsRes); err != nil {
-					return fmt.Errorf("list namespaces: %w", err)
-				}
-			}
-			err = nil
-			for _, ns := range namespaces {
-				if e.cfg.namespaceExcluded(ns) {
-					continue
-				}
-				if _, _, err = e.listAll(ctx, r, ns, false); err != nil {
-					break
-				}
-			}
-			if nsRes == nil {
-				err = errors.New("continue token expired and namespaces can't be listed")
-			}
-		}
-		if err != nil {
+		if err := e.backfillType(ctx, r, nsRes, &namespaces); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			slog.Warn("backfill list failed", "resource", r.id(), "err", err)
-			failed[r.id()] = true
+			slog.Warn("backfill list failed; will retry", "resource", r.id(), "err", err)
+			failed = append(failed, r)
 		}
-		e.m.backfillTypesDone.Store(int64(i + 1))
-		slog.Info("backfill progress", "resource", r.id(), "done", i+1, "total", len(types), "objects", e.m.objectsTracked.Load())
+		e.m.backfillTypesDone.Store(int64(i + 1 - len(failed)))
+		slog.Info("backfill progress", "resource", r.id(), "done", i+1-len(failed), "total", len(types), "objects", e.m.objectsTracked.Load())
+	}
+
+	delay := backfillRetryDelay
+	for try := 1; len(failed) > 0 && try <= backfillRetries; try++ {
+		sleepCtx(ctx, delay)
+		delay *= 2
+		var still []*resource
+		for _, r := range failed {
+			if err := e.backfillType(ctx, r, nsRes, &namespaces); err != nil {
+				slog.Warn("backfill list failed again", "resource", r.id(), "try", try, "err", err)
+				still = append(still, r)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+		failed = still
+		e.m.backfillTypesDone.Store(int64(len(types) - len(failed)))
 	}
 
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	for _, r := range types {
-		if !failed[r.id()] {
+		if !slices.Contains(failed, r) {
 			e.backfilled[r.id()] = true
 		}
 	}
-	e.mu.Unlock()
+	for _, r := range failed {
+		slog.Error("backfill incomplete: existing objects of this type are not mirrored until they change", "resource", r.id())
+	}
+	return nil
+}
+
+const backfillRetries = 5
+
+var backfillRetryDelay = 10 * time.Second
+
+func (e *engine) backfillType(ctx context.Context, r, nsRes *resource, namespaces *[]string) error {
+	_, _, err := e.listAll(ctx, r, "", false)
+	if err == nil || !r.namespaced || !apierrors.IsResourceExpired(err) {
+		return err
+	}
+	// The list outlived etcd's compaction window; namespace by namespace,
+	// each list is short enough not to.
+	slog.Info("backfill: list too long for one pass; listing namespace by namespace", "resource", r.id())
+	if nsRes == nil {
+		return errors.New("continue token expired and namespaces can't be listed")
+	}
+	if *namespaces == nil {
+		if *namespaces, err = e.namespaceNames(ctx, nsRes); err != nil {
+			return fmt.Errorf("list namespaces: %w", err)
+		}
+	}
+	for _, ns := range *namespaces {
+		if e.cfg.namespaceExcluded(ns) {
+			continue
+		}
+		if _, _, err := e.listAll(ctx, r, ns, false); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
