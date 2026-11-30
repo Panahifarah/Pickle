@@ -4,6 +4,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [Unreleased]
 
+### Security
+
+- Header values are kept on one line. A line break in an Argo CD tracking id or username ended the header comment and put the rest into the mirrored file as YAML.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed

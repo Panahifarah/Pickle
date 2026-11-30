@@ -188,3 +188,25 @@ func render(h header, n *unstructured.Unstructured) ([]byte, error) {
 	}
 	return renderJSON(h, j)
 }
+
+func TestHeaderValuesStayInTheirComment(t *testing.T) {
+	for _, br := range []string{"\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029", "\x00", "\v"} {
+		evil := "x" + br + "kind: ClusterRoleBinding" + br + "---"
+		h := header{manager: evil, operation: evil, changed: "2026-10-14T03:12:41Z", argoApp: evil, argoInitiatedBy: evil}
+		out := h.render()
+		for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+			if !strings.HasPrefix(line, "# ") {
+				t.Errorf("%q: line outside the header: %q", br, line)
+			}
+		}
+		var v map[string]any
+		if err := yaml.Unmarshal([]byte(out+"kind: ConfigMap\n"), &v); err != nil || len(v) != 1 || v["kind"] != "ConfigMap" {
+			t.Errorf("%q: parsed as %v, %v", br, v, err)
+		}
+	}
+
+	h := header{manager: "kubectl-edit", operation: "Update", argoInitiatedBy: "سارا (tiphys)"}
+	if want := "# last-manager: kubectl-edit (Update)\n# argocd-initiated-by: سارا (tiphys)\n"; h.render() != want {
+		t.Errorf("ordinary values changed:\n%s", h.render())
+	}
+}

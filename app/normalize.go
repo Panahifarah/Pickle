@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -80,12 +81,22 @@ func readHeader(u *unstructured.Unstructured) header {
 	return h
 }
 
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 func (h header) render() string {
 	var b strings.Builder
 	if h.manager != "" {
-		b.WriteString("# last-manager: " + h.manager)
+		b.WriteString("# last-manager: " + oneLine(h.manager))
 		if h.operation != "" {
-			b.WriteString(" (" + h.operation + ")")
+			b.WriteString(" (" + oneLine(h.operation) + ")")
 		}
 		b.WriteByte('\n')
 	}
@@ -93,10 +104,10 @@ func (h header) render() string {
 		b.WriteString("# last-changed: " + h.changed + "\n")
 	}
 	if h.argoApp != "" {
-		b.WriteString("# argocd-app: " + h.argoApp + "\n")
+		b.WriteString("# argocd-app: " + oneLine(h.argoApp) + "\n")
 	}
 	if h.argoInitiatedBy != "" {
-		b.WriteString("# argocd-initiated-by: " + h.argoInitiatedBy + "\n")
+		b.WriteString("# argocd-initiated-by: " + oneLine(h.argoInitiatedBy) + "\n")
 	}
 	return b.String()
 }
