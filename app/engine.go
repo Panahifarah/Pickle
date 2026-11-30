@@ -521,6 +521,11 @@ func (e *engine) deactivate(r *resource) {
 
 // ---- watching ----
 
+const (
+	minWatch        = 5 * time.Second
+	maxWatchBackoff = 2 * time.Minute
+)
+
 func (e *engine) watchLoop(ctx context.Context, r *resource, rv string) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -550,19 +555,42 @@ func (e *engine) watchLoop(ctx context.Context, r *resource, rv string) {
 			}
 			continue
 		}
-		backoff = time.Second
-		var expired bool
-		rv, expired = e.consume(ctx, r, w, rv)
+		opened, from := time.Now(), rv
+		var end watchEnd
+		rv, end = e.consume(ctx, r, w, rv)
 		w.Stop()
-		if expired {
-			rv = e.resync(ctx, r)
-		} else {
+		if ctx.Err() != nil {
+			return
+		}
+		if end != watchExpired {
 			e.m.watchReconnects.Add(1)
+		}
+		if time.Since(opened) >= minWatch {
+			backoff = time.Second
+		} else if end != watchExpired {
+			if backoff == maxWatchBackoff {
+				slog.Warn("watch keeps ending early", "resource", r.id(), "in", backoff)
+			} else {
+				slog.Debug("watch ended early", "resource", r.id(), "in", backoff)
+			}
+			sleepCtx(ctx, backoff)
+			backoff = min(backoff*2, maxWatchBackoff)
+		}
+		if end == watchExpired || (end == watchFailed && rv == from) {
+			rv = e.resync(ctx, r)
 		}
 	}
 }
 
-func (e *engine) consume(ctx context.Context, r *resource, w watch.Interface, rv string) (string, bool) {
+type watchEnd int
+
+const (
+	watchClosed watchEnd = iota
+	watchExpired
+	watchFailed
+)
+
+func (e *engine) consume(ctx context.Context, r *resource, w watch.Interface, rv string) (string, watchEnd) {
 	for ev := range w.ResultChan() {
 		switch ev.Type {
 		case watch.Added, watch.Modified, watch.Deleted:
@@ -587,13 +615,13 @@ func (e *engine) consume(ctx context.Context, r *resource, w watch.Interface, rv
 		case watch.Error:
 			err := apierrors.FromObject(ev.Object)
 			if apierrors.IsGone(err) || apierrors.IsResourceExpired(err) {
-				return rv, true
+				return rv, watchExpired
 			}
 			slog.Warn("watch error event", "resource", r.id(), "err", err)
-			return rv, false
+			return rv, watchFailed
 		}
 	}
-	return rv, false
+	return rv, watchClosed
 }
 
 // resync relists a whole type (paginated, rate-limited) and drops files of objects

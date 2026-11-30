@@ -8,6 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - A list that fails during the backfill is retried, up to 5 times over about five minutes, before the backfill is complete. One failed request left all existing objects of a type out of the repo until the next restart. A type that still fails is logged as `backfill incomplete` and doesn't count in `pickle_backfill_types_done`.
 
+- A watch that the API server ends within seconds is reopened with backoff, up to 2 minutes, instead of at once: such a type sent thousands of requests per second, since watches aren't rate limited. After an error other than `410 Gone` that repeats at the same resourceVersion, e.g. from a failing conversion webhook, the type is relisted instead of getting the same error again. A type that keeps failing at 2 minutes logs `watch keeps ending early` as a warning.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed

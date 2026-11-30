@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +23,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
 	clienttesting "k8s.io/client-go/testing"
 )
 
@@ -574,6 +580,51 @@ func BenchmarkHandleSecret(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				e.handle(sec, u, false, true)
+			}
+		})
+	}
+}
+
+func TestWatchEndedEarlyBacksOff(t *testing.T) {
+	for _, tc := range []struct {
+		name, event string
+		relists     bool
+	}{
+		{"closed", "", false},
+		{"error", `{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"conversion webhook failed","reason":"InternalError","code":500}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var watches, lists atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("watch") != "" {
+					watches.Add(1)
+					io.WriteString(w, tc.event)
+					return
+				}
+				lists.Add(1)
+				io.WriteString(w, `{"kind":"ConfigMapList","apiVersion":"v1","metadata":{"resourceVersion":"9"},"items":[]}`)
+			}))
+			defer srv.Close()
+			dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := newEngine(&config{Cluster: "stg", RepoDir: t.TempDir(), PageSize: 50}, dyn, testDisco, nil, newMetrics("stg"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.backfill = false
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			e.watchLoop(ctx, &resource{gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true, token: "configmap"}, "5")
+
+			if n := watches.Load(); n < 2 || n > 4 {
+				t.Errorf("%d watch requests in 4s", n)
+			}
+			if got := lists.Load() > 0; got != tc.relists {
+				t.Errorf("%d relists", lists.Load())
 			}
 		})
 	}
