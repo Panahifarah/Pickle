@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -374,5 +376,69 @@ func TestGitStoreRebaseAfterHistoryRewrite(t *testing.T) {
 	}
 	if files := remoteFiles(t, remote); len(files) != 3 || files["stg/b.yaml"] != "b\n" || files["prod/p.yaml"] != "p\n" {
 		t.Fatalf("remote has %v", files)
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestGitStoreFetchAfterBranchMovedBack(t *testing.T) {
+	remote := newRemote(t)
+	for i := 1; i <= 10; i++ {
+		v := fmt.Sprint(i)
+		pushFile(t, remote, "stg/n/a.yaml", v+"\n", v)
+	}
+	g := storeFor(t, remote, filepath.Join(t.TempDir(), "repo"))
+	runGit(t, remote, "update-ref", "refs/heads/master", "master~5")
+
+	head, err := g.fetch(context.Background())
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if b, ok, err := g.readFile(head, "stg/n/a.yaml"); err != nil || !ok || string(b) != "5\n" {
+		t.Fatalf("read %q %v %v", b, ok, err)
+	}
+	commits, err := g.repo.Storer.IterEncodedObjects(plumbing.CommitObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	commits.ForEach(func(plumbing.EncodedObject) error { n++; return nil })
+	if n != 2 {
+		t.Errorf("%d commits in the store, want the old head and the new one", n)
+	}
+	shallow, err := g.repo.Storer.Shallow()
+	if err != nil || !slices.Contains(shallow, head) {
+		t.Errorf("shallow %v %v, want it to hold %s", shallow, err, head)
+	}
+}
+
+func TestGitStoreFetchAfterRevertWithBitmaps(t *testing.T) {
+	remote := newRemote(t)
+	pushFile(t, remote, "stg/n/a.yaml", "1\n", "1")
+	pushFile(t, remote, "stg/n/a.yaml", "2\n", "2")
+	g := storeFor(t, remote, filepath.Join(t.TempDir(), "repo"))
+	clone := t.TempDir()
+	runGit(t, clone, "clone", "-q", remote, "c")
+	runGit(t, filepath.Join(clone, "c"), "revert", "--no-edit", "HEAD")
+	runGit(t, filepath.Join(clone, "c"), "push", "-q")
+	runGit(t, remote, "repack", "-adbq")
+
+	head, err := g.fetch(context.Background())
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if b, ok, err := g.readFile(head, "stg/n/a.yaml"); err != nil || !ok || string(b) != "1\n" {
+		t.Fatalf("read %q %v %v", b, ok, err)
+	}
+	stage(t, g, map[string]string{"stg/n/b.yaml": "b\n"})
+	if _, err := g.push(context.Background()); err != nil {
+		t.Fatalf("push: %v", err)
 	}
 }

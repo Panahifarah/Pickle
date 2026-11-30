@@ -523,6 +523,13 @@ func (g *gitStore) fetchKnown(ctx context.Context) (remote plumbing.Hash, haves 
 	req := packp.NewUploadPackRequestFromCapabilities(ar.Capabilities)
 	req.Wants = []plumbing.Hash{remote}
 	req.Haves = known
+	if req.Shallows, err = g.repo.Storer.Shallow(); err != nil {
+		return plumbing.ZeroHash, false, err
+	}
+	req.Depth = packp.DepthCommits(1)
+	if err := req.Capabilities.Set(capability.Shallow); err != nil {
+		return plumbing.ZeroHash, false, err
+	}
 	if ar.Capabilities.Supports(capability.NoProgress) {
 		_ = req.Capabilities.Set(capability.NoProgress)
 	}
@@ -540,6 +547,15 @@ func (g *gitStore) fetchKnown(ctx context.Context) (remote plumbing.Hash, haves 
 	}
 	if g.repo.Storer.HasEncodedObject(remote) != nil {
 		return plumbing.ZeroHash, false, fmt.Errorf("fetch: %s not received", remote)
+	}
+	shallows := slices.DeleteFunc(req.Shallows, func(h plumbing.Hash) bool { return slices.Contains(resp.Unshallows, h) })
+	for _, h := range resp.Shallows {
+		if !slices.Contains(shallows, h) {
+			shallows = append(shallows, h)
+		}
+	}
+	if err := g.repo.Storer.SetShallow(shallows); err != nil {
+		return plumbing.ZeroHash, false, err
 	}
 	return remote, true, g.trackRemote(remote)
 }

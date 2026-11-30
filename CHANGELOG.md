@@ -12,6 +12,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - Changes not yet pushed when the container restarts are no longer lost. The local clone outlives the container, and files written to it were taken for committed ones on the next start: additions, changes and deletions stayed out of Git until the object changed again or the pod was recreated. Pickle now compares the clone with the last known remote head on startup and commits what differs.
 
+- Syncs no longer fail for good with `not received` or `object not found` after the branch was moved back to an earlier commit, or after a revert on a Git server with reachability bitmaps. Fetches now tell the server which commits the local clone is shallow at and ask for depth 1, so it sends what the new head needs and not its history, and the server's new shallow commits are saved for the next fetch.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed
