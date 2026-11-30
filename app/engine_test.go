@@ -629,3 +629,77 @@ func TestWatchEndedEarlyBacksOff(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpushedChangesSurviveRestart(t *testing.T) {
+	remote := newRemote(t)
+	pushFile(t, remote, "prod/a.yaml", "a\n", "another cluster")
+	cfg := &config{Cluster: "stg", RepoDir: filepath.Join(t.TempDir(), "repo"), GitURL: remote, GitBranch: "master", AuthorName: "p", AuthorEmail: "p@p"}
+	start := func() *engine {
+		t.Helper()
+		g, err := openGitStore(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := newEngine(cfg, nil, testDisco, g, newMetrics("stg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.discover(); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.loadExisting(); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	cms := &resource{gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true, token: "configmap"}
+	cm := func(name, v string) *unstructured.Unstructured {
+		return obj(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: `+name+`, namespace: team}, data: {v: "`+v+`"}}`)
+	}
+	flush := func(e *engine) {
+		t.Helper()
+		if err := e.flush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := start()
+	e.backfill = false
+	for _, n := range []string{"same", "changed", "gone"} {
+		e.handle(cms, cm(n, "1"), false, true)
+	}
+	flush(e)
+
+	if e = start(); len(e.dirty) != 0 {
+		t.Fatalf("a clean restart queued %v", e.dirty)
+	}
+
+	e.backfill = false
+	e.handle(cms, cm("changed", "2"), false, true)
+	e.handle(cms, cm("added", "1"), false, true)
+	e.handle(cms, cm("gone", "1"), true, true)
+
+	e = start()
+	for _, o := range []*unstructured.Unstructured{cm("same", "1"), cm("changed", "2"), cm("added", "1")} {
+		e.handle(cms, o, false, false)
+	}
+	e.backfilled["core/configmaps"] = true
+	e.finishBackfill()
+	if len(e.dirty) != 3 {
+		t.Errorf("queued %v, want the three unpushed changes", e.dirty)
+	}
+	flush(e)
+	files := remoteFiles(t, remote)
+	if !strings.Contains(files["stg/team/configmap-changed.yaml"], `v: "2"`) {
+		t.Error("the change was lost")
+	}
+	if files["stg/team/configmap-added.yaml"] == "" {
+		t.Error("the addition was lost")
+	}
+	if files["stg/team/configmap-gone.yaml"] != "" {
+		t.Error("the deletion was lost")
+	}
+	if files["stg/team/configmap-same.yaml"] == "" || files["prod/a.yaml"] != "a\n" {
+		t.Errorf("unrelated files lost: %v", keys(files))
+	}
+}

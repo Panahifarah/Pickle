@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -57,6 +58,8 @@ type gitStore struct {
 	compactEvery int
 	sinceCompact int
 
+	reopened bool
+
 	// written: objects stored since their page cache was last dropped.
 	written []plumbing.Hash
 	drops   dropper
@@ -91,6 +94,7 @@ func openGitStore(cfg *config) (*gitStore, error) {
 		if g.repo, err = git.Open(g.storage(".git"), osfs.New(g.dir)); err != nil {
 			return nil, err
 		}
+		g.reopened = true
 	case gitErr == nil:
 		slog.Warn("redoing an interrupted clone", "dir", g.dir)
 		if err := clearDir(g.dir); err != nil {
@@ -664,6 +668,50 @@ func (g *gitStore) treeOf(h plumbing.Hash) (*object.Tree, error) {
 		return nil, err
 	}
 	return c.Tree()
+}
+
+func (g *gitStore) committedFiles() (map[string]plumbing.Hash, error) {
+	files := map[string]plumbing.Hash{}
+	ref, err := g.repo.Reference(plumbing.NewRemoteReferenceName("origin", g.branch), true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return files, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	root, err := g.rootTree(ref.Hash())
+	if err != nil {
+		return nil, err
+	}
+	entries, err := g.treeEntries(root)
+	if err != nil {
+		return nil, err
+	}
+	var walk func(h plumbing.Hash, dir string) error
+	walk = func(h plumbing.Hash, dir string) error {
+		t, err := object.GetTree(g.repo.Storer, h)
+		if err != nil {
+			return err
+		}
+		for _, e := range t.Entries {
+			p := path.Join(dir, e.Name)
+			switch {
+			case e.Mode == filemode.Dir:
+				if err := walk(e.Hash, p); err != nil {
+					return err
+				}
+			case e.Mode.IsFile():
+				files[p] = e.Hash
+			}
+		}
+		return nil
+	}
+	if e, ok := entries[g.cluster]; ok && e.Mode == filemode.Dir {
+		if err := walk(e.Hash, g.cluster); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }
 
 // readFile returns the file at p in commit h, and whether it exists there.

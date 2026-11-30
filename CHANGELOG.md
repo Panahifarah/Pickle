@@ -10,6 +10,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 - A watch that the API server ends within seconds is reopened with backoff, up to 2 minutes, instead of at once: such a type sent thousands of requests per second, since watches aren't rate limited. After an error other than `410 Gone` that repeats at the same resourceVersion, e.g. from a failing conversion webhook, the type is relisted instead of getting the same error again. A type that keeps failing at 2 minutes logs `watch keeps ending early` as a warning.
 
+- Changes not yet pushed when the container restarts are no longer lost. The local clone outlives the container, and files written to it were taken for committed ones on the next start: additions, changes and deletions stayed out of Git until the object changed again or the pod was recreated. Pickle now compares the clone with the last known remote head on startup and commits what differs.
+
 ## [1.3.0] - 2026-11-26
 
 ### Changed

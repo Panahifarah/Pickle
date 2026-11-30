@@ -1034,6 +1034,14 @@ func (e *engine) writeFile(p string, content []byte) error {
 // rewritten and objects deleted while pickle was down can be cleaned up.
 func (e *engine) loadExisting() error {
 	root := e.abs(e.cfg.Cluster)
+	var committed map[string]plumbing.Hash
+	reopened := e.git != nil && e.git.reopened
+	if reopened {
+		var err error
+		if committed, err = e.git.committedFiles(); err != nil {
+			return err
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	err := filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
@@ -1056,6 +1064,16 @@ func (e *engine) loadExisting() error {
 		if err != nil {
 			return err
 		}
+		if reopened {
+			h, ok := committed[rel]
+			delete(committed, rel)
+			switch {
+			case !ok:
+				e.markLocked(rel, change{op: 'A'})
+			case h != plumbing.ComputeHash(plumbing.BlobObject, data):
+				e.markLocked(rel, change{op: 'M'})
+			}
+		}
 		if strings.HasPrefix(base, "_") {
 			e.aux[rel] = sha256.Sum256(data)
 			return nil
@@ -1070,6 +1088,11 @@ func (e *engine) loadExisting() error {
 		e.entries[rel] = entry{hash: contentHash(data, e.headerCounts(res)), res: res}
 		return nil
 	})
+	if err == nil {
+		for p := range committed {
+			e.markLocked(p, change{op: 'D'})
+		}
+	}
 	e.m.objectsTracked.Store(int64(len(e.entries)))
 	slog.Info("existing repo state loaded", "objects", len(e.entries))
 	return err
