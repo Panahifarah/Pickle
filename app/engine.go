@@ -1087,10 +1087,16 @@ func (e *engine) runBackfill(ctx context.Context) error {
 	delay := backfillRetryDelay
 	for try := 1; len(failed) > 0 && try <= backfillRetries; try++ {
 		sleepCtx(ctx, delay)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		delay *= 2
 		var still []*resource
 		for _, r := range failed {
 			if err := e.backfillType(ctx, r, nsRes, &namespaces); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				slog.Warn("backfill list failed again", "resource", r.id(), "try", try, "err", err)
 				still = append(still, r)
 			}

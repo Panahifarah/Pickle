@@ -146,3 +146,30 @@ func TestBackfillRetriesFailedLists(t *testing.T) {
 		})
 	}
 }
+
+func TestBackfillStopsDuringRetryWait(t *testing.T) {
+	defer func(d time.Duration) { backfillRetryDelay = d }(backfillRetryDelay)
+	backfillRetryDelay = time.Hour
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Version: "v1", Resource: "configmaps"}: "ConfigMapList",
+	})
+	lists := 0
+	dyn.PrependReactor("list", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		lists++
+		return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	})
+	e, err := newEngine(&config{Cluster: "stg", RepoDir: t.TempDir(), PageSize: 50}, dyn, claimDisco, nil, newMetrics("stg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.order = []*resource{{gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true, token: "configmap"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if err := e.runBackfill(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
+	if lists != 1 {
+		t.Errorf("listed %d times, want 1", lists)
+	}
+}

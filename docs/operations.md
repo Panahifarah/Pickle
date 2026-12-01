@@ -13,7 +13,7 @@ serviceMonitor:
 |---|---|
 | `pickle_build_info` | `1`, with the `version` and `goversion` labels |
 | `pickle_start_time_seconds` | When pickle started |
-| `pickle_backfill_types_total` / `_done` | Backfill progress |
+| `pickle_backfill_types_total` / `_done` | Backfill progress. `_done` stays below `_total` when a type never lists, so the dashboard's backfill % stops short of 100% |
 | `pickle_backfill_complete` | `1` after the initial sync |
 | `pickle_objects_tracked` | Objects in the repo |
 | `pickle_objects_written_total` / `_deleted_total` | Files written / removed |
